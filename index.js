@@ -1,8 +1,49 @@
 
-const TICK_MS = 200;
+const TICK_MS = 100;
 const WORLD_W = 960;
 const WORLD_H = 640;
+const WORLD_MARGIN = 20;
 const MAX_INV = 20;
+const PLAYER_BASE_SPEED = 3.2;
+const PLAYER_ACCEL = 0.34;
+
+const WORLD_SLICE = {
+  name: 'Edrin Vale',
+  pond: {
+    name: 'Mirror Pond',
+    cx: 760,
+    cy: 132,
+    rx: 96,
+    ry: 54,
+    shorelineWidth: 16,
+  },
+  town: {
+    name: 'Edrin Vale',
+    center: { x: 480, y: 320 },
+    bounds: { x: 360, y: 228, w: 250, h: 170 },
+  },
+  buildings: [
+    { id: 'inn', name: 'Wayfarer Inn', x: 404, y: 252, w: 86, h: 64 },
+    { id: 'smith', name: 'Vale Smithy', x: 516, y: 256, w: 78, h: 58 },
+    { id: 'hall', name: 'Town Hall', x: 452, y: 328, w: 96, h: 64 },
+  ],
+  trees: [
+    { x: 322, y: 256, scale: 0.95, variant: 'oak' },
+    { x: 336, y: 344, scale: 1.1, variant: 'oak' },
+    { x: 618, y: 246, scale: 0.9, variant: 'pine' },
+    { x: 648, y: 330, scale: 1.08, variant: 'pine' },
+    { x: 706, y: 200, scale: 0.92, variant: 'willow' },
+    { x: 832, y: 188, scale: 1.2, variant: 'willow' },
+    { x: 858, y: 262, scale: 0.86, variant: 'oak' },
+    { x: 258, y: 456, scale: 1.05, variant: 'oak' },
+    { x: 640, y: 468, scale: 1.18, variant: 'pine' },
+    { x: 734, y: 472, scale: 0.94, variant: 'pine' },
+  ],
+  labels: [
+    { id: 'label-town', text: 'Edrin Vale', x: 472, y: 222 },
+    { id: 'label-pond', text: 'Mirror Pond', x: 742, y: 58 },
+  ],
+};
 
 export default {
   async fetch(request, env) {
@@ -29,6 +70,7 @@ export class WorldRoom {
     this.sessions = new Map();
     this.creatures = new Map();
     this.drops = new Map();
+    this.worldSlice = WORLD_SLICE;
     this.loreMarkers = [{ id: 'marker-1', x: 760, y: 132, title: 'Broken Traveler Marker', text: 'The stone feels warm... though the air is cold.' }];
     this.lastTick = Date.now();
     this.tickHandle = null;
@@ -38,13 +80,13 @@ export class WorldRoom {
 
   seedWorld() {
     if (this.creatures.size) return;
-    this.spawnCreature('squirrel', 160, 160);
-    this.spawnCreature('squirrel', 210, 135);
-    this.spawnCreature('turkey', 250, 500);
-    this.spawnCreature('turkey', 180, 450);
-    this.spawnCreature('wolf', 690, 200);
-    this.spawnCreature('wolf', 810, 260);
-    this.spawnCreature('wolf', 720, 420);
+    this.spawnCreature('squirrel', 170, 174);
+    this.spawnCreature('squirrel', 228, 156);
+    this.spawnCreature('turkey', 248, 486);
+    this.spawnCreature('turkey', 194, 438);
+    this.spawnCreature('wolf', 688, 226);
+    this.spawnCreature('wolf', 818, 278);
+    this.spawnCreature('wolf', 718, 432);
   }
 
   startTicking() {
@@ -62,13 +104,17 @@ export class WorldRoom {
     const id = crypto.randomUUID();
     server.accept();
 
+    const spawn = projectToWalkable(480 + randInt(-25, 25), 320 + randInt(-20, 20));
     const player = {
       id,
       name: 'Wayfarer',
-      x: 480 + Math.floor(Math.random() * 50 - 25),
-      y: 320 + Math.floor(Math.random() * 40 - 20),
+      x: spawn.x,
+      y: spawn.y,
       dx: 0,
       dy: 0,
+      moveX: 0,
+      moveY: 0,
+      speed: PLAYER_BASE_SPEED,
       facing: 'down',
       hp: 50,
       maxHp: 50,
@@ -120,17 +166,8 @@ export class WorldRoom {
 
     if (msg.type === 'move') {
       if (player.hp <= 0) return;
-      const dx = clamp(Number(msg.dx || 0), -4, 4);
-      const dy = clamp(Number(msg.dy || 0), -4, 4);
-      player.dx = dx;
-      player.dy = dy;
-      if (Math.abs(dx) > Math.abs(dy) && dx !== 0) player.facing = dx > 0 ? 'right' : 'left';
-      else if (dy !== 0) player.facing = dy > 0 ? 'down' : 'up';
-      player.x = clamp(player.x + dx, 16, WORLD_W - 32);
-      player.y = clamp(player.y + dy, 16, WORLD_H - 32);
-      this.pickupNearbyDrops(player);
-      this.checkLoreMarkers(player);
-      this.broadcast({ type: 'playerUpdate', player: sanitizePlayer(player) });
+      player.moveX = clamp(Number(msg.dx || 0), -4, 4);
+      player.moveY = clamp(Number(msg.dy || 0), -4, 4);
       return;
     }
 
@@ -174,11 +211,23 @@ export class WorldRoom {
     for (const player of this.players.values()) {
       if (player.hp <= 0 && player.respawnAt && now >= player.respawnAt) {
         player.hp = player.maxHp;
-        player.x = 470;
-        player.y = 320;
+        player.moveX = 0;
+        player.moveY = 0;
+        player.dx = 0;
+        player.dy = 0;
+        const spawn = projectToWalkable(470, 320);
+        player.x = spawn.x;
+        player.y = spawn.y;
         player.respawnAt = null;
         this.broadcast({ type: 'chat', name: 'System', text: `${player.name} stumbles back to Hearthvale.` });
       }
+
+      if (player.hp > 0) {
+        this.movePlayer(player);
+        this.pickupNearbyDrops(player);
+        this.checkLoreMarkers(player);
+      }
+
       if (player.autoCombat && player.hp > 0) this.playerAttackNearest(player, true);
     }
 
@@ -202,6 +251,26 @@ export class WorldRoom {
     }
 
     this.broadcastSnapshot();
+  }
+
+  movePlayer(player) {
+    const intent = normalizeVector(player.moveX, player.moveY);
+    const targetDx = intent.x * player.speed;
+    const targetDy = intent.y * player.speed;
+
+    player.dx = lerp(player.dx, targetDx, PLAYER_ACCEL);
+    player.dy = lerp(player.dy, targetDy, PLAYER_ACCEL);
+
+    if (Math.abs(player.dx) < 0.05) player.dx = 0;
+    if (Math.abs(player.dy) < 0.05) player.dy = 0;
+
+    if (player.dx !== 0 || player.dy !== 0) {
+      const next = projectToWalkable(player.x + player.dx, player.y + player.dy);
+      player.x = next.x;
+      player.y = next.y;
+      if (Math.abs(player.dx) > Math.abs(player.dy)) player.facing = player.dx > 0 ? 'right' : 'left';
+      else player.facing = player.dy > 0 ? 'down' : 'up';
+    }
   }
 
   applyDamageToPlayer(player, creature) {
@@ -313,13 +382,14 @@ export class WorldRoom {
   spawnCreature(type, x, y) {
     const base = CREATURES[type];
     const id = crypto.randomUUID();
+    const spawn = projectToWalkable(x, y);
     this.creatures.set(id, {
       id,
       type,
-      x,
-      y,
-      spawnX: x,
-      spawnY: y,
+      x: spawn.x,
+      y: spawn.y,
+      spawnX: spawn.x,
+      spawnY: spawn.y,
       dx: 0,
       dy: 0,
       facing: 'down',
@@ -346,8 +416,9 @@ export class WorldRoom {
 
   resetCreature(creature) {
     const base = CREATURES[creature.type];
-    creature.x = creature.spawnX;
-    creature.y = creature.spawnY;
+    const spawn = projectToWalkable(creature.spawnX, creature.spawnY);
+    creature.x = spawn.x;
+    creature.y = spawn.y;
     creature.hp = creature.maxHp = base.hp;
     creature.dead = false;
     creature.respawnAt = null;
@@ -360,8 +431,9 @@ export class WorldRoom {
     const angle = Math.atan2(target.y - creature.y, target.x - creature.x);
     const dx = Math.cos(angle) * speed;
     const dy = Math.sin(angle) * speed;
-    creature.x = clamp(creature.x + dx, 16, WORLD_W - 32);
-    creature.y = clamp(creature.y + dy, 16, WORLD_H - 32);
+    const next = projectToWalkable(creature.x + dx, creature.y + dy);
+    creature.x = next.x;
+    creature.y = next.y;
     updateFacing(creature, dx, dy);
     creature.state = 'chase';
   }
@@ -373,8 +445,9 @@ export class WorldRoom {
         const angle = Math.atan2(creature.y - foe.y, creature.x - foe.x);
         const dx = Math.cos(angle) * (creature.speed + 0.7);
         const dy = Math.sin(angle) * (creature.speed + 0.7);
-        creature.x = clamp(creature.x + dx, 16, WORLD_W - 32);
-        creature.y = clamp(creature.y + dy, 16, WORLD_H - 32);
+        const next = projectToWalkable(creature.x + dx, creature.y + dy);
+        creature.x = next.x;
+        creature.y = next.y;
         updateFacing(creature, dx, dy);
         creature.state = 'flee';
         return;
@@ -388,8 +461,12 @@ export class WorldRoom {
       creature.dx = randFloat(-1, 1) * creature.speed;
       creature.dy = randFloat(-1, 1) * creature.speed;
     }
-    creature.x = clamp(creature.x + creature.dx, creature.spawnX - 90, creature.spawnX + 90);
-    creature.y = clamp(creature.y + creature.dy, creature.spawnY - 90, creature.spawnY + 90);
+    const next = projectToWalkable(
+      clamp(creature.x + creature.dx, creature.spawnX - 90, creature.spawnX + 90),
+      clamp(creature.y + creature.dy, creature.spawnY - 90, creature.spawnY + 90)
+    );
+    creature.x = next.x;
+    creature.y = next.y;
     updateFacing(creature, creature.dx, creature.dy);
     creature.state = 'wander';
   }
@@ -430,6 +507,7 @@ export class WorldRoom {
       creatures: Object.fromEntries([...this.creatures.entries()].map(([id, c]) => [id, sanitizeCreature(c)])),
       drops: Object.fromEntries(this.drops),
       loreMarkers: this.loreMarkers,
+      worldSlice: this.worldSlice,
     };
   }
 
@@ -438,7 +516,8 @@ export class WorldRoom {
     const creatures = Object.fromEntries([...this.creatures.entries()].map(([id, c]) => [id, sanitizeCreature(c)]));
     const drops = Object.fromEntries(this.drops);
     const loreMarkers = this.loreMarkers;
-    this.broadcast({ type: 'worldState', players, creatures, drops, loreMarkers });
+    const worldSlice = this.worldSlice;
+    this.broadcast({ type: 'worldState', players, creatures, drops, loreMarkers, worldSlice });
   }
 
   broadcast(payload, exceptId = null) {
@@ -523,11 +602,58 @@ function sanitizeCreature(creature) {
   };
 }
 
+function normalizeVector(x, y) {
+  if (!x && !y) return { x: 0, y: 0 };
+  const magnitude = Math.hypot(x, y);
+  if (!magnitude) return { x: 0, y: 0 };
+  return { x: x / magnitude, y: y / magnitude };
+}
+
+function projectToWalkable(x, y) {
+  let nx = clamp(x, WORLD_MARGIN, WORLD_W - WORLD_MARGIN * 1.5);
+  let ny = clamp(y, WORLD_MARGIN, WORLD_H - WORLD_MARGIN * 1.5);
+
+  for (const building of WORLD_SLICE.buildings) {
+    const pad = 8;
+    if (pointInRect(nx, ny, building.x - pad, building.y - pad, building.w + pad * 2, building.h + pad * 2)) {
+      const left = Math.abs(nx - (building.x - pad));
+      const right = Math.abs(nx - (building.x + building.w + pad));
+      const top = Math.abs(ny - (building.y - pad));
+      const bottom = Math.abs(ny - (building.y + building.h + pad));
+      const min = Math.min(left, right, top, bottom);
+      if (min === left) nx = building.x - pad;
+      else if (min === right) nx = building.x + building.w + pad;
+      else if (min === top) ny = building.y - pad;
+      else ny = building.y + building.h + pad;
+    }
+  }
+
+  const pond = WORLD_SLICE.pond;
+  const dx = (nx - pond.cx) / pond.rx;
+  const dy = (ny - pond.cy) / pond.ry;
+  const depth = dx * dx + dy * dy;
+  if (depth < 1) {
+    const angle = Math.atan2(ny - pond.cy, nx - pond.cx);
+    nx = pond.cx + Math.cos(angle) * (pond.rx + pond.shorelineWidth * 0.45);
+    ny = pond.cy + Math.sin(angle) * (pond.ry + pond.shorelineWidth * 0.45);
+  }
+
+  return {
+    x: clamp(nx, WORLD_MARGIN, WORLD_W - WORLD_MARGIN * 1.5),
+    y: clamp(ny, WORLD_MARGIN, WORLD_H - WORLD_MARGIN * 1.5),
+  };
+}
+
+function pointInRect(x, y, rx, ry, rw, rh) {
+  return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+}
+
 function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 function randInt(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
 function randFloat(min, max) { return Math.random() * (max - min) + min; }
 function round(n) { return Math.round(n * 10) / 10; }
+function lerp(a, b, t) { return a + (b - a) * t; }
 function updateFacing(entity, dx, dy) {
   if (Math.abs(dx) > Math.abs(dy) && dx !== 0) entity.facing = dx > 0 ? 'right' : 'left';
   else if (dy !== 0) entity.facing = dy > 0 ? 'down' : 'up';
